@@ -50,7 +50,9 @@ def create_application(argv=None):
     if settings.bundled_repair and bundled_python.is_file():
         settings.repair_python = str(bundled_python)
     elif not settings.repair_python:
-        settings.repair_python = "" if getattr(sys, "frozen", False) else sys.executable
+        settings.repair_python = (
+            "" if getattr(sys, "frozen", False) else sys.executable
+        )
     set_language(settings.language)
     store = LibraryStore(Path(settings.storage_path), home).load()
     manager = LibraryManager(store, settings)

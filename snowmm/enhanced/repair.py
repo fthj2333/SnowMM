@@ -65,7 +65,8 @@ class RepairService:
     @staticmethod
     def _inputs(mod):
         files = mod.files()
-        if any(p.suffix.lower() in {".utoc", ".ucas", ".sig"} for p in files):
+        information = mod.version()["files"]
+        if any(Path(f["name"]).suffix.lower() in {".utoc", ".ucas", ".sig"} for f in information):
             raise ValueError("此工具仅支持独立 PAK；IoStore/UTOC/UCAS/签名配套包不执行转换")
         paks = [p for p in files if p.suffix.lower() == ".pak"]
         if not paks:
@@ -75,11 +76,23 @@ class RepairService:
                 raise ValueError("源文件校验失败，停止处理")
         return paks
 
+    @staticmethod
+    def _stage_inputs(mod, sources, work):
+        staged = []
+        for index, (source, info) in enumerate(zip(sources, mod.version()["files"], strict=True)):
+            target = work / "inputs" / str(index) / info["name"]
+            target.parent.mkdir(parents=True)
+            shutil.copy2(source, target)
+            if digest(target) != info["sha256"]:
+                raise ValueError("修复输入副本校验失败，原件未改变")
+            staged.append(target)
+        return staged
+
     def assess(self, mod):
         reports = []
         # A temporary working directory avoids changing the shared engine directory.
         with tempfile.TemporaryDirectory(prefix="snowmm-assess-") as temp:
-            for pak in self._inputs(mod):
+            for pak in self._stage_inputs(mod, self._inputs(mod), Path(temp)):
                 output = self._run("assess_mod.py", [pak, "--json"], temp)
                 try:
                     reports.append(json.loads(output))
@@ -100,6 +113,7 @@ class RepairService:
         version_id = f"v{len(mod.versions) + 1:03d}_修复候选_{stamp}"
         with tempfile.TemporaryDirectory(prefix="snowmm-fix-") as temporary:
             work = Path(temporary)
+            sources = self._stage_inputs(mod, sources, work)
             logs, reports, outputs = [], [], []
             for index, pak in enumerate(sources):
                 out = work / str(index)

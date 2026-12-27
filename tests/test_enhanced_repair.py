@@ -33,6 +33,20 @@ class RepairTests(unittest.TestCase):
         self.assertFalse(report["in_game_verified"])
         self.assertEqual(before, (Path(mod.folder) / "mod.json").read_bytes())
 
+    def test_engine_only_receives_disposable_copy_with_deployment_name(self):
+        original = self.mod("canonical.pak", b"same bytes")
+        mod = self.mod("preserve_100_P.pak", b"same bytes")
+        service = self.engine("")
+        (self.root / "engine/assess_mod.py").write_text(
+            "import sys,json\nfrom pathlib import Path\n"
+            "p=Path(sys.argv[1]); assert p.name=='preserve_100_P.pak'; p.write_bytes(b'engine mutation')\n"
+            "print(json.dumps({'risk_level':'fixture'}))",
+            encoding="utf-8",
+        )
+        service.assess(mod)
+        self.assertEqual(original.files()[0].read_bytes(), b"same bytes")
+        self.assertEqual(mod.files()[0].read_bytes(), b"same bytes")
+
     def test_valid_candidate_preserves_priority_name_and_original(self):
         mod = self.mod()
         service = self.engine("""import sys,json

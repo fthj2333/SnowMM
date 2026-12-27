@@ -4,21 +4,16 @@ from __future__ import annotations
 
 import copy
 import os
-import shutil
-import tempfile
 import uuid
 from pathlib import Path
 
-from ..core.manager import ImportResult, Issue, ModManager
-from ..core.models import new_id
+from ..core.manager import Issue, ModManager
 from ..core.skins import skins_for
 from .deployment import Deployment, game_running
 from .storage import (
-    RUNTIME_EXTENSIONS,
     LibraryMod,
     LibraryStore,
     component,
-    digest,
     folder_name,
     inside,
     linked,
@@ -124,6 +119,9 @@ class LibraryManager(ModManager):
     def set_enabled(self, mods, enabled):
         selected = list(mods)
         try:
+            if enabled:
+                for mod in selected:
+                    mod.ensure_deployable(self.settings.pending_revisions.get(mod.id))
             wanted = self.desired_ids()
             for mod in selected:
                 if enabled:
@@ -178,6 +176,8 @@ class LibraryManager(ModManager):
     def select_version(self, mod, revision):
         mod.version(revision)
         wanted = self._deployment_ids()
+        if mod.id in wanted:
+            mod.ensure_deployable(revision)
         if self.settings.deploy_path and self.running_check():
             if not self.settings.has_pending:
                 self.settings.pending_ids = sorted(wanted)
@@ -187,14 +187,14 @@ class LibraryManager(ModManager):
             return "游戏运行中，版本切换已加入待办"
         old = mod.current_version
         mod.current_version = revision
-        mod.hydrate()
         try:
+            mod.hydrate()
             if self.settings.deploy_path:
                 self._apply_ids(wanted)
             self.store.save()
         except BaseException:
             mod.current_version = old
-            mod.hydrate()
+            mod.hydrate(tolerate=True)
             raise
         return "当前版本已切换；请重新启动游戏查看效果"
 
@@ -237,8 +237,8 @@ class LibraryManager(ModManager):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 source.rename(destination)
                 mod.folder = str(destination)
-                mod.hydrate()
                 completed.append((mod, source, destination))
+                mod.hydrate()
                 mod.save()
             if self.settings.deploy_path:
                 self._apply_ids(wanted)
@@ -251,88 +251,16 @@ class LibraryManager(ModManager):
                 original = snapshots[mod.id]
                 mod.__dict__.update(original.__dict__)
                 mod._layout_signature = (mod.name, tuple(mod.category_parts))
-                mod.hydrate()
+                mod.hydrate(tolerate=True)
                 mod.save()
             if self.settings.deploy_path:
                 self._apply_ids(wanted)
             raise
 
-    def _groups(self, sources):
-        groups = {}
-        for source in sources:
-            if source.is_dir():
-                candidates = []
-                for root, dirs, files in os.walk(source, followlinks=False):
-                    dirs[:] = [d for d in dirs if not linked(Path(root) / d)]
-                    candidates.extend(Path(root) / f for f in files)
-            else:
-                candidates = [source]
-            for candidate in sorted(candidates):
-                if not candidate.is_file() or linked(candidate):
-                    continue
-                bare = candidate.name.removesuffix(".disabled")
-                suffix = Path(bare).suffix.lower()
-                if suffix not in {".pak", ".utoc"}:
-                    continue
-                if source.is_dir():
-                    inside(source, candidate)
-                stem = Path(bare).stem
-                key = (str(candidate.parent.resolve()), stem)
-                if key in groups:
-                    continue
-                files = [
-                    p
-                    for p in candidate.parent.iterdir()
-                    if p.is_file()
-                    and not linked(p)
-                    and Path(p.name.removesuffix(".disabled")).stem == stem
-                    and Path(p.name.removesuffix(".disabled")).suffix.lower() in RUNTIME_EXTENSIONS
-                ]
-                if any(p.name.removesuffix(".disabled").endswith(".utoc") for p in files) and not any(
-                    p.name.removesuffix(".disabled").endswith(".ucas") for p in files
-                ):
-                    raise ValueError(f"配套 UCAS 缺失：{stem}")
-                groups[key] = files
-        return list(groups.values())
-
     def preview_import(self, sources):
-        result = []
-        from ..core.archives import extract_packages
+        from .ingest import preview_sources
 
-        for source in sources:
-            if source.is_dir() and (source / "mod.json").is_file():
-                mod = LibraryMod.read(source)
-                result.append(
-                    {
-                        "source": str(source),
-                        "files": [p.name for p in mod.files()],
-                        "bytes": sum(p.stat().st_size for p in mod.files()),
-                        "versions": len(mod.versions),
-                    }
-                )
-                continue
-            if source.suffix.lower() in {".zip", ".7z", ".rar"}:
-                with tempfile.TemporaryDirectory(prefix="snowmm-inspect-") as temporary:
-                    extract_packages(source, Path(temporary))
-                    groups = self._groups([Path(temporary)])
-                    result.extend(
-                        {
-                            "source": str(source),
-                            "files": [f.name for f in group],
-                            "bytes": sum(f.stat().st_size for f in group),
-                        }
-                        for group in groups
-                    )
-            else:
-                result.extend(
-                    {
-                        "source": str(source),
-                        "files": [f.name for f in group],
-                        "bytes": sum(f.stat().st_size for f in group),
-                    }
-                    for group in self._groups([source])
-                )
-        return result
+        return preview_sources(self, sources)
 
     def import_paths(
         self,
@@ -348,156 +276,71 @@ class LibraryManager(ModManager):
         progress=None,
         category=None,
     ):
-        result = ImportResult()
-        category = list(category or self.category_for(character, skin))
-        for part in category:
-            component(part)
-        from ..core.archives import extract_packages
+        from .ingest import import_sources
 
-        for source in map(Path, sources):
-            try:
-                if source.is_dir() and self.store.root.resolve().is_relative_to(source.resolve()):
-                    raise ValueError("不能把资源库自身或其上级目录再次导入自身")
-                # Already organized packages retain their history and metadata.
-                if source.is_dir() and (source / "mod.json").is_file():
-                    original = LibraryMod.read(source)
-                    mod = copy.deepcopy(original)
-                    if self.store.get_mod(mod.id):
-                        raise ValueError("同一稳定ID的模组已存在；请使用导入更新版")
-                    mod.category_parts = category
-                    destination = self.store.root.joinpath(*category) / folder_name(mod.name, mod.id)
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    for path in source.rglob("*"):
-                        if linked(path):
-                            raise ValueError("已整理模组含链接，拒绝复制")
-                    shutil.copytree(source, destination)
-                    mod.folder = str(destination)
-                    mod.hydrate()
-                    mod.save()
-                    self.store.add_mod(mod)
-                    result.added.append(mod)
-                    continue
-                with tempfile.TemporaryDirectory(prefix="snowmm-import-") as temporary:
-                    archive = source.suffix.lower() in {".zip", ".7z", ".rar"}
-                    if archive:
-                        extract_packages(source, Path(temporary))
-                    groups = self._groups([Path(temporary) if archive else source])
-                    for index, group in enumerate(groups):
-                        if progress:
-                            progress(index + 1, len(groups), group[0].name)
-                        primary = next(
-                            (p for p in group if p.name.removesuffix(".disabled").endswith(".pak")), group[0]
-                        )
-                        title = name or Path(primary.name.removesuffix(".disabled")).stem
-                        if name and len(groups) > 1:
-                            title += " · " + Path(primary.name.removesuffix(".disabled")).stem
-                        identity = new_id("mod_")
-                        folder = inside(
-                            self.store.root, self.store.root.joinpath(*category) / folder_name(title, identity)
-                        )
-                        payload = folder / "版本/v001_原始"
-                        payload.mkdir(parents=True)
-                        try:
-                            information = []
-                            for file in group:
-                                target = payload / component(file.name.removesuffix(".disabled"))
-                                if target.exists():
-                                    raise FileExistsError("同一包内有同名启用/禁用文件，请先选择正确版本")
-                                shutil.copy2(file, target)
-                                information.append(
-                                    {"name": target.name, "sha256": digest(target), "size": target.stat().st_size}
-                                )
-                            for sub in ("原始压缩包", "预览", "报告"):
-                                (folder / sub).mkdir()
-                            if archive:
-                                shutil.copy2(source, folder / "原始压缩包" / source.name)
-                            mod = LibraryMod(
-                                id=identity,
-                                folder=str(folder),
-                                name=title,
-                                character=character,
-                                skin=skin,
-                                author=author,
-                                source_url=source_url,
-                                note=note,
-                                category_parts=category,
-                                original_names=[f.name for f in group],
-                                provenance=[str(source)],
-                                versions=[{"id": "v001_原始", "label": "原始导入", "files": information}],
-                            )
-                            mod.save()
-                            if preview:
-                                self.set_preview(mod, Path(preview))
-                            self.store.add_mod(mod)
-                            result.added.append(mod)
-                        except BaseException:
-                            inside(self.store.root, folder)
-                            shutil.rmtree(folder)
-                            raise
-            except (OSError, ValueError, KeyError, StopIteration) as error:
-                result.errors.append(f"{source.name}: {error}")
-        if result.added:
-            if category not in self.store.categories:
-                self.store.categories.append(category)
-            self.store.save()
-        return result
+        return import_sources(
+            self,
+            sources,
+            character=character,
+            skin=skin,
+            name=name,
+            author=author,
+            source_url=source_url,
+            note=note,
+            preview=preview,
+            progress=progress,
+            category=category,
+        )
 
     def set_preview(self, mod, source, cover=True):
+        from .materials import preview_copy
+
         source = Path(source)
         if source.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
             raise ValueError("请选择图片文件")
-        destination = Path(mod.folder) / "预览" / (uuid.uuid4().hex[:12] + source.suffix.lower())
-        destination.parent.mkdir(exist_ok=True)
-        shutil.copy2(source, destination)
-        relative = destination.relative_to(Path(mod.folder)).as_posix()
-        mod.previews.append(relative)
+        relative = preview_copy(mod, source)
+        if relative not in mod.previews:
+            mod.previews.append(relative)
         if cover or not mod.cover:
             mod.cover = relative
         mod.save()
-        return str(destination)
+        return str(Path(mod.folder) / relative)
 
     def add_revision(self, mod, sources, label="更新版本"):
-        """Preserve an update without selecting or deploying it."""
-        from ..core.archives import extract_packages
+        from .ingest import add_revision
 
+        return add_revision(self, mod, sources, label)
+
+    def configure_scheme(self, mod, selection, label, *, confirmed=False):
+        """A user explicitly confirms the combination; never change the current deployment."""
+        if not confirmed:
+            raise ValueError("请确认文件组合关系与手工要求")
+        if not selection:
+            raise ValueError("至少选择一个运行文件")
+        allowed = {(f["ref"]["mod_id"], f["ref"]["asset_id"], f["name"]): f for f in mod.candidates}
         information = []
-        archives = []
-        version_id = f"v{len(mod.versions) + 1:03d}_更新_{uuid.uuid4().hex[:8]}"
-        destination = inside(Path(mod.folder), Path(mod.folder) / "版本" / version_id)
-        destination.mkdir()
+        for info in selection:
+            key = (info["ref"]["mod_id"], info["ref"]["asset_id"], info["name"])
+            if key not in allowed:
+                raise ValueError("只能使用此条目已归档的运行材料")
+            information.append(copy.deepcopy(allowed[key]))
+        version_id = f"v{len(mod.versions) + 1:03d}_安装方案_{uuid.uuid4().hex[:6]}"
+        version = {
+            "id": version_id,
+            "label": label or "人工确认方案",
+            "status": "ready",
+            "files": information,
+            "requirements_confirmed": True,
+            "requirements": mod.requirements[:],
+            "game_versions": "待确认",
+            "tested": "未实测",
+        }
+        mod.versions.append(version)
         try:
-            with tempfile.TemporaryDirectory(prefix="snowmm-update-") as temporary:
-                expanded = []
-                for index, source in enumerate(map(Path, sources)):
-                    if source.suffix.lower() in {".zip", ".7z", ".rar"}:
-                        target = Path(temporary) / str(index)
-                        target.mkdir()
-                        extract_packages(source, target)
-                        expanded.append(target)
-                        archives.append(source)
-                    else:
-                        expanded.append(source)
-                for group in self._groups(expanded):
-                    for source in group:
-                        target = destination / component(source.name.removesuffix(".disabled"))
-                        if target.exists():
-                            raise ValueError("更新版本中有重名运行文件")
-                        shutil.copy2(source, target)
-                        information.append(
-                            {"name": target.name, "sha256": digest(target), "size": target.stat().st_size}
-                        )
-                if not information:
-                    raise ValueError("没有找到可导入的运行文件")
-            for archive in archives:
-                shutil.copy2(archive, Path(mod.folder) / "原始压缩包" / (version_id + "_" + archive.name))
-            mod.versions.append(
-                {"id": version_id, "label": label, "files": information, "game_versions": "待确认", "tested": "未实测"}
-            )
-            mod.provenance.extend(str(p) for p in sources)
+            mod.ensure_deployable(version_id)
             mod.save()
         except BaseException:
-            mod.versions = [v for v in mod.versions if v["id"] != version_id]
-            shutil.rmtree(destination)
+            mod.versions.remove(version)
             raise
         return version_id
 
@@ -550,6 +393,13 @@ class LibraryManager(ModManager):
 
     def delete(self, mods, remove_files=True):
         selected = list(mods)
+        selected_ids = {m.id for m in selected}
+        for other in self.mods:
+            if other.id in selected_ids:
+                continue
+            for info in other.candidates + [f for v in other.versions for f in v["files"]]:
+                if info.get("ref", {}).get("mod_id") in selected_ids:
+                    return 0, [f"{other.name} 引用了选中条目的原件；请先解除引用，未移动任何文件"]
         if self.settings.deploy_path and self.running_check():
             return 0, ["请退出游戏后再移至回收目录"]
         try:
@@ -569,7 +419,9 @@ class LibraryManager(ModManager):
     def issues(self, known_characters=None):
         found = [Issue("missing_file", "error", {"file": e}, []) for e in self.compatibility_errors]
         for mod in self.mods:
-            if not all(p.exists() for p in mod.files()):
+            if mod.install_state == "待配置":
+                continue
+            if not mod.exists:
                 found.append(Issue("missing_file", "error", {"file": mod.name}, [mod.id]))
         return found
 
@@ -583,11 +435,17 @@ class LibraryManager(ModManager):
 
     def load_preset(self, name):
         preset = self.store.presets[name]
+        for identity in preset["ids"]:
+            mod = self.store.get_mod(identity)
+            if mod is None:
+                raise ValueError("方案引用的模组已不存在")
+            mod.ensure_deployable(preset["versions"].get(identity))
         for identity, revision in preset["versions"].items():
             mod = self.store.get_mod(identity)
             if mod is None:
                 raise ValueError("方案引用的模组已不存在")
             mod.version(revision)
+            mod.ensure_deployable(revision)
         self.settings.pending_ids = list(preset["ids"])
         self.settings.pending_revisions = dict(preset["versions"])
         self.settings.has_pending = True

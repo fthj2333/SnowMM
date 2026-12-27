@@ -10,6 +10,7 @@ from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -37,7 +38,7 @@ from PySide6.QtWidgets import (
 from ..core import shell
 from .deployment import LinkPermissionError
 from .repair import RepairService
-from .storage import component, inside
+from .storage import ORIGINALS, component, inside
 
 
 def text_dialog(parent, title, text):
@@ -74,7 +75,18 @@ class Workbench(QWidget):
     subtitle_key = ""
 
     def apply_theme(self, *args):
-        pass
+        for listing in (self.tree, self.table):
+            self.style_tree(listing)
+
+    def style_tree(self, listing):
+        theme = self.ctx.theme
+        listing.setStyleSheet(
+            f"QTreeWidget {{background:{theme.surface}; color:{theme.text};}}"
+            f"QTreeWidget::item {{color:{theme.text}; padding:6px;}}"
+            f"QTreeWidget::item:selected {{background:{theme.accent_soft}; color:{theme.text};}}"
+            f"QTreeWidget::item:disabled {{color:{theme.text_dim};}}"
+            f"QHeaderView::section {{background:{theme.surface_alt}; color:{theme.text}; padding:6px;}}"
+        )
 
     def __init__(self, ctx, owner):
         super().__init__()
@@ -179,6 +191,9 @@ class Workbench(QWidget):
         self.original = QLabel()
         self.original.setWordWrap(True)
         self.form.addRow("原始文件", self.original)
+        self.installation = QLabel()
+        self.installation.setWordWrap(True)
+        self.form.addRow("安装状态与要求", self.installation)
         self.version = QComboBox()
         self.form.addRow("版本选择", self.version)
         self.note = QPlainTextEdit()
@@ -198,6 +213,8 @@ class Workbench(QWidget):
         for buttons in [
             [("保存信息", self.save_metadata), ("放弃未保存信息", self.discard_metadata)],
             [("切换选定版本", self.switch_version)],
+            [("选择文件/生成安装方案", self.configure_scheme), ("预览选定方案", self.preview_scheme)],
+            [("浏览原始模组文件", self.reveal_originals)],
             [("导入更新版", self.import_revision), ("打开模组目录", self.reveal)],
             [("选择预览图", self.choose_picture), ("设为封面", self.set_cover)],
             [("评估兼容性", lambda: self.repair(False)), ("生成修复候选", lambda: self.repair(True))],
@@ -216,6 +233,7 @@ class Workbench(QWidget):
         self.paste_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.paste_shortcut.activated.connect(self.paste)
         self.setAcceptDrops(True)
+        self.apply_theme()
         self.refresh()
 
     def message(self, message):
@@ -297,6 +315,7 @@ class Workbench(QWidget):
             if self.search and self.search not in haystack:
                 continue
             state = "已部署" if mod.enabled else "未部署"
+            state += " · " + mod.install_state
             if self.ctx.settings.has_pending:
                 state += " → 待启用" if mod.id in pending else " → 待停用"
             item = QTreeWidgetItem(self.table, [mod.name, state, mod.current_version, mod.conflict_group or "可叠加"])
@@ -354,10 +373,21 @@ class Workbench(QWidget):
             edit.setText(value)
         self.note.setPlainText(mod.note)
         self.tested.setCurrentText(mod.tested)
-        self.character.setCurrentIndex(max(0, self.character.findData(mod.character)))
+        if self.character.findData(mod.character) < 0:
+            self.character.addItem((mod.character or "未指定") + "（待确认）", mod.character)
+        self.character.setCurrentIndex(self.character.findData(mod.character))
         self.fill_skins()
-        self.skin.setCurrentIndex(max(0, self.skin.findData(mod.skin)))
+        if self.skin.findData(mod.skin) < 0:
+            self.skin.addItem(mod.skin + "（待确认）", mod.skin)
+        self.skin.setCurrentIndex(self.skin.findData(mod.skin))
         self.original.setText("\n".join(mod.original_names))
+        self.installation.setText(
+            mod.install_state
+            + "\n"
+            + "\n".join(mod.requirements)
+            + ("\n" + mod.selection_note if mod.selection_note else "")
+            + ("\n引用错误：" + mod._reference_error if getattr(mod, "_reference_error", "") else "")
+        )
         self.version.clear()
         for version in mod.versions:
             self.version.addItem(version["id"] + " · " + version.get("label", ""), version["id"])
@@ -414,7 +444,7 @@ class Workbench(QWidget):
             import copy
 
             mod = self.current
-            snapshot = copy.deepcopy(mod.__dict__)
+            snapshot = copy.deepcopy({k: v for k, v in mod.__dict__.items() if k != "_registry"})
             try:
                 for key, edit in self.edits.items():
                     if key not in {"category", "tags"}:
@@ -520,7 +550,9 @@ class Workbench(QWidget):
             summary += "\n".join("、".join(p["files"]) for p in plan[:35])
             if QMessageBox.question(self, "导入预览", summary) != QMessageBox.StandardButton.Yes:
                 return
-            name, ok = QInputDialog.getText(self, "模组名称", "自定义名称（留空保留原名；多包会分别命名）：")
+            name, ok = QInputDialog.getText(
+                self, "模组名称", "自定义名称（留空保留包名；多文件关系不明时保留为待配置）："
+            )
             if not ok:
                 return
             character = "杂项"
@@ -647,6 +679,97 @@ class Workbench(QWidget):
     def reveal(self):
         if self.current:
             shell.reveal(Path(self.current.folder))
+
+    def reveal_originals(self):
+        if self.current:
+            folder = Path(self.current.folder)
+            target = folder / ORIGINALS
+            shell.reveal(target if target.exists() else folder)
+
+    def preview_scheme(self):
+        if not self.current:
+            return
+        mod = self.current
+
+        def action():
+            version = mod.version(self.version.currentData())
+            rows = [
+                f"{mod.name} · {version['id']}",
+                "状态：" + version.get("status", "ready"),
+                "要求：" + "；".join(mod.requirements),
+                "",
+            ]
+            for info, path in zip(version["files"], mod.files(version["id"]), strict=True):
+                rows.extend(["部署名称：" + info["name"], "原件：" + str(path), "SHA-256：" + info["sha256"], ""])
+            text_dialog(self, "安装方案预览（不执行部署）", "\n".join(rows))
+
+        self.attempt(action)
+
+    def configure_scheme(self):
+        if not self.current or not self.commit_metadata():
+            return
+        mod = self.current
+        if not mod.candidates:
+            self.message("此条目没有可选择的运行原件。旧版本可继续使用版本切换；纯资料条目需先补齐运行材料。")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("选择安装文件 · 不默认全选")
+        dialog.resize(900, 650)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(
+            "选择需要共同安装的运行组。必需项不可取消；差分之间的兼容性需按原说明确认。\n"
+            "只生成方案，不自动切换或启用；原始文件不会改写。\n"
+            + "\n".join(mod.requirements)
+            + "\n"
+            + mod.selection_note
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        listing = QTreeWidget()
+        self.style_tree(listing)
+        listing.setHeaderLabels(["部署名称 / 原始相对路径", "SHA-256"])
+        required = {tuple(sorted(f["ref"].items())) for f in mod.required_files}
+        items = []
+        for info in mod.candidates:
+            item = QTreeWidgetItem(listing, [info["name"] + "\n" + info.get("original_relative", ""), info["sha256"]])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            mandatory = tuple(sorted(info["ref"].items())) in required
+            item.setCheckState(0, Qt.CheckState.Checked if mandatory else Qt.CheckState.Unchecked)
+            if mandatory:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            items.append((item, info))
+        listing.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(listing, 1)
+        label = QLineEdit("人工确认安装方案")
+        layout.addWidget(label)
+        confirm = QCheckBox("我已阅读原始说明，确认选中文件需要共同安装、差分组合兼容，且手工要求已完成")
+        layout.addWidget(confirm)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        save = buttons.button(QDialogButtonBox.StandardButton.Save)
+        save.setEnabled(False)
+        confirm.toggled.connect(save.setEnabled)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        selected = [info for item, info in items if item.checkState(0) == Qt.CheckState.Checked]
+        # Select companion files in the same received runtime group, not unrelated
+        # PAKs with another basename or files from an alternative archive.
+        keys = {(str(Path(info.get("original_relative", "")).parent), Path(info["name"]).stem) for info in selected}
+        for info in mod.candidates:
+            key = (str(Path(info.get("original_relative", "")).parent), Path(info["name"]).stem)
+            if key in keys and info not in selected:
+                selected.append(info)
+
+        def action():
+            revision = self.ctx.manager.configure_scheme(
+                mod, selected, label.text().strip(), confirmed=confirm.isChecked()
+            )
+            self.message("已生成 " + revision + "。请先预览，再切换版本并手动启用；游戏效果仍为未实测。")
+            self.owner.refresh_all()
+
+        self.attempt(action)
 
     def show_preview(self, item, _previous):
         if item and self.current:

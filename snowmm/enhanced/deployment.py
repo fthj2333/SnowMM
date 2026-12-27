@@ -183,20 +183,22 @@ class Deployment:
                 raise ValueError(f"拒绝改动已被外部修改的文件：{path.name}")
         new, seen = [], set()
         for mod in mods:
+            mod.ensure_deployable()
             version = mod.version()
             for source, info in zip(mod.files(), version["files"], strict=True):
                 if not source.is_file() or linked(source) or digest(source) != info["sha256"]:
                     raise ValueError(f"资源库文件缺失、是链接或校验失败：{source.name}")
-                key = source.name.casefold()
+                deploy_name = component(info["name"])
+                key = deploy_name.casefold()
                 if key in seen:
                     raise ValueError(f"同名部署冲突：{source.name}；请停用其中一项")
                 seen.add(key)
-                destination = self.root / source.name
+                destination = self.root / deploy_name
                 if os.path.lexists(destination) and key not in old_names:
                     raise ValueError(f"拒绝覆盖未知游戏文件：{source.name}")
                 new.append(
                     {
-                        "name": source.name,
+                        "name": deploy_name,
                         "source": str(source.absolute()),
                         "sha256": info["sha256"],
                         "size": info["size"],

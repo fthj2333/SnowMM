@@ -121,7 +121,7 @@ class LibraryTests(unittest.TestCase):
         result = self.manager.import_paths([archive], category=["插画"])
         self.assertFalse(result.errors)
         mod = result.added[0]
-        self.assertEqual((Path(mod.folder) / "原始压缩包/mods.zip").read_bytes(), archive.read_bytes())
+        self.assertEqual(next((Path(mod.folder) / "原始模组文件").rglob("mods.zip")).read_bytes(), archive.read_bytes())
         with zipfile.ZipFile(self.root / "bad.zip", "w") as z:
             z.writestr("../escape.pak", b"no")
         self.assertTrue(self.manager.import_paths([self.root / "bad.zip"], category=["其他"]).errors)

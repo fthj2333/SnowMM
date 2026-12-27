@@ -60,16 +60,18 @@ machine; no WinRAR / UnRAR / 7-Zip executable is redistributed in this repositor
 https://github.com/miurahr/py7zr
 https://github.com/markokr/rarfile
 
-## Enhanced contribution (source only)
+## Enhanced fork
 
 Based on SnowMM v1.1.0, commit bd7371bf8d95545d668c62cb005ac495bbc0121a.
 This contribution is not an official upstream release and declares no new license
 for upstream code or artwork. Existing attribution and rights are unchanged.
 
 The optional repair adapter invokes separately obtained Mod Repair Tool 1050.
-No repair scripts, repak executable, rule databases, Python runtime, game files,
-mods or fonts are included in this contribution. Users obtain and configure
-external tools themselves under their applicable terms.
+No repair scripts, repak executable, rule databases, repair Python environment,
+game files, mods or user library data are included. The portable application
+includes its own Python/Qt runtime as described above; this does not provide the
+optional repair runtime. Users obtain and configure external tools themselves
+under their applicable terms.
 https://www.nexusmods.com/snowbreakcontainmentzone/mods/1050
 
 Feature references only (no source or assets copied):

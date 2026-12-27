@@ -1,8 +1,8 @@
 # SnowMM 增强功能贡献版
 
-基于 SnowMM v1.1.0，提交 `bd7371bf8d95545d668c62cb005ac495bbc0121a`。增强版本标识1.1.0-enhanced.4。本增强版在Fork的feature/enhanced-library分支独立维护，不是上游官方发行。上游PR #3已关闭，作者建议在Fork中维护，或将小型改进拆成独立PR。
+基于 SnowMM v1.1.0，提交 `bd7371bf8d95545d668c62cb005ac495bbc0121a`。增强版本标识1.1.0-enhanced.6。本增强版在Fork的feature/enhanced-library分支独立维护，不是上游官方发行。上游PR #3已关闭，作者建议在Fork中维护，或将小型改进拆成独立PR。
 
-本版修复部署中断后误停用原启用模组，以及未配置部署目录时资源库改名、分类移动和回收受限的问题；详见docs/RELEASE_NOTES_ENHANCED_4.md。
+本版新增原始材料保留、安装方案、分类建议和预览去重；保留此前部署中断恢复与离线资源库编辑修复，详见[本次更新说明](docs/RELEASE_NOTES_ENHANCED_6.md)。
 
 ## 功能
 
@@ -19,7 +19,7 @@
 修复工具：https://www.nexusmods.com/snowbreakcontainmentzone/mods/1050
 参考功能：https://github.com/eggao/SnowBreak-MOD-manager 、Nexus 983/1006及d3dx-Sr；没有复制这些管理器的程序和素材。保留原THIRD_PARTY_NOTICES.md署名。
 
-上游当前没有根LICENSE声明，此贡献没有替上游代码或游戏素材授予新许可。先按fork/PR方式请求维护者审阅；正式发布完整源码镜像、素材或可执行包前由维护者确认相应许可。这个文件集不含第三方修复代码、规则表、repak、Python运行时、游戏模组或字体。
+上游当前没有根LICENSE声明，此Fork没有替上游代码或游戏素材授予新许可；原署名及权利声明保持不变。源码不附带开发虚拟环境；便携包仅包含应用所需的Python/Qt等运行库及其许可说明。不含第三方修复代码、规则表、repak、修复Python快照、游戏模组或个人资源库。
 
 ## 公开依赖与选择原因
 
@@ -69,6 +69,8 @@ powershell -NoProfile -File tools/build_enhanced.ps1
 
 临时目录和SNOWMM_HOME将上游迁移测试隔离，避免接触真实配置；unittest运行回归，enhanced_ui执行离屏界面验证，ruff检查Python代码，self-test仅使用一次性模组。缺少Windows真实链接权限会报告跳过，未配置外部修复工具会报告可选项未配置。构建脚本仅封装程序和依赖，不复制data、修复工具或本地环境。
 
-构建输出为dist/SnowMMEnhanced，完整目录才是便携版。正式公开发布前应由维护者确认上游及依赖许可，并在真实Windows环境完成管理员链接、游戏加载、多显示器和修复候选验证。
+构建输出为dist/SnowMMEnhanced，完整目录才是便携版。仍需在真实Windows环境验证管理员链接、游戏加载、多显示器和修复候选；公开包不将这些未验证项声明为通过。
 
-当前增强工作台为中文，保留上游原界面的中英切换；尚未全面英文化。本次准备包只提供源码贡献，不附带公开发布的EXE。
+当前增强工作台为中文，保留上游原界面的中英切换；尚未全面英文化。[Fork发行页](https://github.com/fthj2333/SnowMM/releases/tag/enhanced-1.1.0-6)提供空白配置的Windows便携ZIP及SHA-256校验文件。完整解压后启动SnowMMEnhanced.exe，无需另装开发环境；已保存列表由使用者自己的资源库提供。
+
+.6增加原始材料保留、安装方案、分类建议和预览去重；公开发行不包含用户列表或私有资源库，首次需自行配置。详见docs/RELEASE_NOTES_ENHANCED_6.md。
